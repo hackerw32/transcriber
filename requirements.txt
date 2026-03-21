@@ -1,0 +1,9 @@
+pygame>=2.5.0
+openai-whisper>=20231117
+pynput>=1.7.6
+numpy>=1.24.0
+torch>=2.0.0
+pydub>=0.25.1
+
+ pip install pydub ffmpeg-python
+choco install ffmpeg-full
