@@ -7,17 +7,9 @@ import os
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-import queue
 import tempfile
 
 # Try importing optional dependencies
-try:
-    import whisper
-    WHISPER_AVAILABLE = True
-except ImportError:
-    WHISPER_AVAILABLE = False
-    print("Whisper not installed. Transcription features will be limited.")
-
 try:
     from pynput import keyboard
     PYNPUT_AVAILABLE = True
@@ -41,8 +33,7 @@ try:
 
 except ImportError:
     PYDUB_AVAILABLE = False
-    print("⚠ Pydub not installed. Live transcription will be slower.")
-    print("  M4A/MP4 files will NOT work without pydub.")
+    print("⚠ Pydub not installed. M4A/MP4 files will NOT work.")
     print("  Install with: pip install pydub")
 
 
@@ -239,7 +230,7 @@ class TranscriberApp:
 
     def __init__(self, root):
         self.root = root
-        self.root.title("FTW Transcriber - Full Version")
+        self.root.title("FTW Transcriber")
         self.root.geometry("1200x900")
 
         # Color scheme matching FTW Transcriber
@@ -259,12 +250,6 @@ class TranscriberApp:
         self.current_file = None
         self.bookmarks = []
         self.settings = self.load_settings()
-        self.transcription_queue = queue.Queue()
-
-        # Transcription model
-        self.whisper_model = None
-        if WHISPER_AVAILABLE:
-            threading.Thread(target=self.load_whisper_model, daemon=True).start()
 
         # Create UI
         self.create_menu()
@@ -276,15 +261,6 @@ class TranscriberApp:
         # Setup hotkeys
         if PYNPUT_AVAILABLE:
             self.setup_hotkeys()
-
-    def load_whisper_model(self):
-        """Load Whisper model in background"""
-        try:
-            print("Loading Whisper model...")
-            self.whisper_model = whisper.load_model("base")
-            print("Whisper model loaded!")
-        except Exception as e:
-            print(f"Error loading Whisper model: {e}")
 
     def create_menu(self):
         """Create menu bar"""
@@ -307,12 +283,11 @@ class TranscriberApp:
         playback_menu.add_command(label="Skip Forward 5s", command=lambda: self.skip(5))
         playback_menu.add_command(label="Skip Backward 5s", command=lambda: self.skip(-5))
 
-        # Transcription menu
-        transcribe_menu = tk.Menu(menubar, tearoff=0)
-        menubar.add_cascade(label="Transcribe", menu=transcribe_menu)
-        transcribe_menu.add_command(label="Start Transcription", command=self.start_transcription)
-        transcribe_menu.add_command(label="Add Timestamp", command=self.add_timestamp)
-        transcribe_menu.add_command(label="Add Bookmark", command=self.add_bookmark)
+        # Notes menu
+        notes_menu = tk.Menu(menubar, tearoff=0)
+        menubar.add_cascade(label="Notes", menu=notes_menu)
+        notes_menu.add_command(label="Add Timestamp", command=self.add_timestamp)
+        notes_menu.add_command(label="Add Bookmark", command=self.add_bookmark)
 
         # Settings menu
         settings_menu = tk.Menu(menubar, tearoff=0)
@@ -417,15 +392,12 @@ class TranscriberApp:
         transcribe_frame = tk.Frame(self.root, bg=self.colors['bg'])
         transcribe_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        tk.Label(transcribe_frame, text="Transcription:", bg=self.colors['bg'],
+        tk.Label(transcribe_frame, text="Notes:", bg=self.colors['bg'],
                 fg=self.colors['fg'], font=('Arial', 10, 'bold')).pack(anchor='w')
 
-        # Transcription buttons
+        # Notes buttons
         btn_frame = tk.Frame(transcribe_frame, bg=self.colors['bg'])
         btn_frame.pack(fill=tk.X, pady=5)
-
-        tk.Button(btn_frame, text="Start Transcription", command=self.start_transcription,
-                 bg=self.colors['primary'], fg=self.colors['fg'], font=('Arial', 9)).pack(side=tk.LEFT, padx=5)
 
         tk.Button(btn_frame, text="Add Timestamp", command=self.add_timestamp,
                  bg=self.colors['secondary'], fg=self.colors['bg'], font=('Arial', 9, 'bold')).pack(side=tk.LEFT, padx=5)
@@ -449,7 +421,7 @@ class TranscriberApp:
         self.setup_transcription_context_menu()
 
         # Status bar
-        self.status_bar = tk.Label(self.root, text="Ready | No time limit - Full Version",
+        self.status_bar = tk.Label(self.root, text="Ready",
                                   bg=self.colors['button'], fg=self.colors['secondary'],
                                   font=('Arial', 9), anchor='w')
         self.status_bar.pack(fill=tk.X, side=tk.BOTTOM)
@@ -622,141 +594,6 @@ class TranscriberApp:
             self.transcription_text.insert(tk.END, f"\n*** BOOKMARK: {name} [{timestamp}] ***\n")
             self.status_bar.config(text=f"Bookmark added: {name}")
 
-    def start_transcription(self):
-        """Start automatic transcription"""
-        if not self.current_file:
-            messagebox.showwarning("No File", "Please open an audio file first")
-            return
-
-        if not WHISPER_AVAILABLE:
-            messagebox.showerror("Error", "Whisper is not installed.\nInstall with: pip install openai-whisper")
-            return
-
-        if self.whisper_model is None:
-            messagebox.showinfo("Loading", "Whisper model is still loading. Please wait...")
-            return
-
-        # Ask user to confirm
-        result = messagebox.askyesno("Start Transcription",
-                                     "This will transcribe the entire audio file.\nThis may take several minutes.\n\nContinue?")
-
-        if result:
-            # Clear existing transcription
-            self.transcription_text.delete(1.0, tk.END)
-            self.status_bar.config(text="Transcribing... (live updates below)")
-            threading.Thread(target=self.transcribe_audio, daemon=True).start()
-
-    def transcribe_audio(self):
-        """Transcribe audio file using Whisper with live updates"""
-        try:
-            # Try chunking for true live updates
-            if PYDUB_AVAILABLE:
-                self.transcribe_audio_chunked()
-            else:
-                self.transcribe_audio_simple()
-
-        except Exception as e:
-            error_msg = str(e)
-            self.root.after(0, lambda: messagebox.showerror("Error", f"Transcription failed:\n{error_msg}"))
-            self.root.after(0, lambda: self.status_bar.config(text="Transcription failed"))
-
-    def transcribe_audio_chunked(self):
-        """Transcribe audio in chunks for true live updates"""
-        try:
-            # Load audio file
-            audio = AudioSegment.from_file(self.current_file)
-            duration_ms = len(audio)
-            chunk_size_ms = 30000  # 30 seconds chunks
-
-            total_chunks = (duration_ms + chunk_size_ms - 1) // chunk_size_ms
-            temp_dir = tempfile.mkdtemp()
-
-            current_time = 0
-
-            for chunk_idx in range(total_chunks):
-                # Extract chunk
-                start_ms = chunk_idx * chunk_size_ms
-                end_ms = min((chunk_idx + 1) * chunk_size_ms, duration_ms)
-                chunk = audio[start_ms:end_ms]
-
-                # Save chunk to temporary file
-                chunk_file = os.path.join(temp_dir, f"chunk_{chunk_idx}.wav")
-                chunk.export(chunk_file, format="wav")
-
-                # Update status
-                progress = f"Transcribing... chunk {chunk_idx + 1}/{total_chunks}"
-                self.root.after(0, lambda p=progress: self.status_bar.config(text=p))
-
-                # Transcribe chunk
-                result = self.whisper_model.transcribe(chunk_file, verbose=False)
-
-                # Display results immediately
-                for segment in result['segments']:
-                    # Adjust timestamp to account for chunk offset
-                    actual_time = current_time + segment['start']
-                    start_time = self.format_time(actual_time)
-                    text = segment['text'].strip()
-                    line = f"[{start_time}] {text}\n"
-
-                    # Update UI from main thread (live update!)
-                    self.root.after(0, lambda l=line: self.append_transcription_line(l))
-
-                # Clean up chunk file
-                try:
-                    os.remove(chunk_file)
-                except:
-                    pass
-
-                current_time += (end_ms - start_ms) / 1000.0
-
-            # Clean up temp directory
-            try:
-                os.rmdir(temp_dir)
-            except:
-                pass
-
-            # Transcription complete
-            self.root.after(0, lambda: self.status_bar.config(text="Transcription complete! ✓"))
-            self.root.after(0, lambda: messagebox.showinfo("Success", "Transcription completed successfully!"))
-
-        except Exception as e:
-            raise e
-
-    def transcribe_audio_simple(self):
-        """Simple transcription (fallback when pydub not available)"""
-        try:
-            # Transcribe with verbose=False to avoid console spam
-            result = self.whisper_model.transcribe(self.current_file, verbose=False)
-
-            # Process segments one by one and update UI
-            total_segments = len(result['segments'])
-            for idx, segment in enumerate(result['segments'], 1):
-                start_time = self.format_time(segment['start'])
-                text = segment['text'].strip()
-                line = f"[{start_time}] {text}\n"
-
-                # Update UI from main thread
-                self.root.after(0, lambda l=line: self.append_transcription_line(l))
-
-                # Update status with progress
-                progress = f"Processing... {idx}/{total_segments} segments"
-                self.root.after(0, lambda p=progress: self.status_bar.config(text=p))
-
-            # Transcription complete
-            self.root.after(0, lambda: self.status_bar.config(text="Transcription complete! ✓"))
-            self.root.after(0, lambda: messagebox.showinfo("Success", "Transcription completed successfully!"))
-
-        except Exception as e:
-            raise e
-
-    def append_transcription_line(self, line):
-        """Append a line to transcription text (called from main thread)"""
-        self.transcription_text.insert(tk.END, line)
-        # Auto-scroll to bottom to show latest transcription
-        self.transcription_text.see(tk.END)
-        # Make sure text is editable so user can correct mistakes immediately
-        self.transcription_text.config(state=tk.NORMAL)
-
     def setup_transcription_context_menu(self):
         """Setup right-click context menu for transcription text"""
         # Create context menu
@@ -830,13 +667,6 @@ class TranscriberApp:
         """Clear all transcription text"""
         if messagebox.askyesno("Clear All", "Are you sure you want to clear all transcription text?"):
             self.transcription_text.delete(1.0, tk.END)
-
-    def display_transcription(self, transcription):
-        """Display transcription in text area"""
-        self.transcription_text.delete(1.0, tk.END)
-        self.transcription_text.insert(1.0, transcription)
-        self.status_bar.config(text="Transcription complete!")
-        messagebox.showinfo("Success", "Transcription completed successfully!")
 
     def configure_hotkeys(self):
         """Configure hotkey settings"""
